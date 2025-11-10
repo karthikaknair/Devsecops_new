@@ -1,0 +1,104 @@
+name: Build & Security Scan
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build-and-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Install (create package-lock.json)
+        run: npm ci
+
+      - name: Build image
+        run: docker build -t demo-web:${{ github.sha }} .
+
+      # --- OWASP Dependency-Check (ODC) ---
+      - name: Cache ODC data
+        if: ${{ hashFiles('**/package-lock.json') != '' }}
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/owasp/dependency-check-data
+          key: odc-cvedb-${{ runner.os }}-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: |
+            odc-cvedb-${{ runner.os }}-
+
+      - name: OWASP Dependency-Check
+        if: ${{ hashFiles('**/package-lock.json') != '' }}
+        uses: dependency-check/Dependency-Check_Action@v4.1.0
+        with:
+          project: "security-scan-demo"
+          path: .
+          format: "SARIF"
+          out: "odc-reports"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Upload ODC SARIF
+        if: ${{ hashFiles('**/package-lock.json') != '' }}
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: odc-reports/dependency-check.sarif
+
+      # --- Trivy FS scan (repo) ---
+      - name: Trivy FS scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          scan-type: fs
+          ignore-unfixed: true
+          format: sarif
+          output: trivy-fs.sarif
+          severity: CRITICAL,HIGH
+
+      - name: Upload Trivy FS SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+
+      # --- Trivy Image scan (container) ---
+      - name: Trivy Image scan
+        uses: aquasecurity/trivy-action@0.24.0
+        with:
+          image-ref: demo-web:${{ github.sha }}
+          format: sarif
+          output: trivy-image.sarif
+          severity: CRITICAL,HIGH
+
+      - name: Upload Trivy Image SARIF
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-image.sarif
+
+      # --- Run container & ZAP baseline ---
+      - name: Start container
+        run: |
+          docker run -d --rm -p 8080:3000 --name web demo-web:${{ github.sha }}
+          for i in {1..20}; do
+            if curl -fsS http://localhost:8080 >/dev/null; then exit 0; fi
+            sleep 0.5
+          done
+          echo "Server didn't start in time" >&2
+          exit 1
+
+      - name: OWASP ZAP Baseline scan
+        uses: zaproxy/action-baseline@v0.13.0
+        with:
+          target: "http://localhost:8080"
+          cmd_options: "-a"
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f web || true
