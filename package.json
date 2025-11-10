@@ -1,0 +1,13 @@
+{
+  "name": "security-scan-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal Express app for CI security scans (Trivy, ODC, ZAP).",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2"
+  }
+}
